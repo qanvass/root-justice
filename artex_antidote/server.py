@@ -478,6 +478,8 @@ def make_handler(
             for key, value in headers.items():
                 self.send_header(key, value)
             self.send_header("Content-Length", str(len(body)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
@@ -562,6 +564,21 @@ def make_handler(
                 if length > MAX_BODY_BYTES:
                     # Refuse oversized bodies instead of silently truncating and
                     # forwarding a different payload than the client sent.
+                    # Drain a modest overflow so the client can finish sending
+                    # and still read the 413. Huge declared lengths are not
+                    # drained; the connection is closed after the response.
+                    self.close_connection = True
+                    drain_limit = MAX_BODY_BYTES * 2
+                    if 0 < length <= drain_limit:
+                        remaining = length
+                        try:
+                            while remaining > 0:
+                                chunk = self.rfile.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                remaining -= len(chunk)
+                        except OSError:
+                            pass
                     self._write_json(
                         413,
                         {
