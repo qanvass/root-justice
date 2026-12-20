@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from . import appcli
+from . import appcli, brief
 from . import coverage, credpolicy, domainwatch, firmware_audit, hardening, posture, signing, tlsconf
 from .allowlist import Allowlist
 from .attribution import attribute_origin, lookup_rdap, reverse_engineer_request, run_rea_static_analysis
@@ -293,6 +293,14 @@ def main() -> None:
     dmo.add_argument("--json", action="store_true", dest="as_json",
                      help="Emit a structured JSON summary instead of the terminal walkthrough")
 
+    brf = sub.add_parser(
+        "brief",
+        help="Read-only plain-English incident briefing for keyboard, screen-reader, and voice operators",
+    )
+    brf.add_argument("--evidence", default="evidence.jsonl", help="Path to evidence ledger JSONL file")
+    brf.add_argument("--plain", action="store_true", help="Non-interactive plain-English output with no ANSI escapes")
+    brf.add_argument("--enforce", action="store_true", help="Report Defense Squad status as Enforce mode")
+
     appcli.register(sub)
 
     args = parser.parse_args()
@@ -308,6 +316,10 @@ def main() -> None:
 
 def _dispatch(args: argparse.Namespace) -> None:
     """Route a parsed ``args`` namespace to the matching subcommand handler."""
+    if args.cmd == "brief":
+        brief.run_brief(args.evidence, plain=args.plain, enforce=args.enforce)
+        return
+
     if args.cmd == "app-audit":
         appcli.run(args)
         return
