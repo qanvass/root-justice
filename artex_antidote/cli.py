@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
-from . import appcli, brief
+from . import appcli, brief, correlate
 from . import coverage, credpolicy, domainwatch, firmware_audit, hardening, posture, signing, tlsconf
 from .allowlist import Allowlist
 from .attribution import attribute_origin, lookup_rdap, reverse_engineer_request, run_rea_static_analysis
@@ -190,6 +190,8 @@ def main() -> None:
 
     ver = sub.add_parser("verify-evidence", help="Verify the evidence ledger hash chain is intact")
     ver.add_argument("--evidence", default="./evidence_out/evidence_ledger.jsonl")
+    ver.add_argument("--public-key", help="Require an Ed25519 signature using this trusted public PEM")
+    ver.add_argument("--sig", help="Detached signature path (requires --public-key)")
 
     att = sub.add_parser("attribute", help="RDAP + ASN attribution for an IP")
     att.add_argument("--ip", required=True)
@@ -197,19 +199,31 @@ def main() -> None:
     val = sub.add_parser("validate-stix", help="Validate a STIX 2.1 bundle file")
     val.add_argument("path", help="Path to stix_bundle.json")
 
-    sgn = sub.add_parser("sign-bundle", help="Write a detached HMAC signature sidecar for a file")
+    sgn = sub.add_parser("sign-bundle", help="Write a detached HMAC or Ed25519 signature")
     sgn.add_argument("path", help="File to sign (e.g. stix_bundle.json or the evidence ledger)")
-    sgn.add_argument("--key", required=True, help="Key file created with signing.generate_key")
+    keys = sgn.add_mutually_exclusive_group(required=True)
+    keys.add_argument("--key", help="HMAC key file created with signing.generate_key")
+    keys.add_argument("--private-key", help="Ed25519 private PEM")
     sgn.add_argument("--timestamp", default="", help="ISO-8601 UTC signing time (default: now)")
     sgn.add_argument("--sig", default="", help="Sidecar output path (default: <path>.sig.json)")
     sgn.add_argument("--generate-key", action="store_true", help="Create --key first if it does not exist")
 
     vfy = sub.add_parser("verify-bundle", help="Verify a file against its detached signature")
     vfy.add_argument("path", help="File to verify")
-    vfy.add_argument("--key", required=True, help="Key file used to sign it")
+    verify_keys = vfy.add_mutually_exclusive_group(required=True)
+    verify_keys.add_argument("--key", help="HMAC key file used to sign it")
+    verify_keys.add_argument("--public-key", help="Trusted Ed25519 public PEM")
     vfy.add_argument("--sig", default="", help="Sidecar path (default: <path>.sig.json)")
 
     dsh = sub.add_parser("dashboard", help="Render the operator dashboard HTML from the evidence ledger")
+    timeline = sub.add_parser("correlate", help="Build an offline incident timeline")
+    timeline.add_argument("--evidence", help="Edge evidence ledger")
+    for command in (timeline, dsh):
+        command.add_argument("--app-ledger", help="Application audit ledger")
+        command.add_argument("--idp", help="Local normalized identity alerts (JSON/JSONL)")
+        command.add_argument("--edr", help="Local normalized endpoint alerts (JSON/JSONL)")
+        command.add_argument("--window-seconds", type=int, default=300)
+        command.add_argument("--stale-seconds", type=int, default=86400)
     dsh.add_argument("--evidence", default="./evidence_out/evidence_ledger.jsonl")
     dsh.add_argument("--out", default="./evidence_out/dashboard.html", help="Where to write the HTML")
     dsh.add_argument("--posture-label-enforce", action="store_true", dest="enforce",
@@ -317,7 +331,8 @@ def main() -> None:
 def _dispatch(args: argparse.Namespace) -> None:
     """Route a parsed ``args`` namespace to the matching subcommand handler."""
     if args.cmd == "brief":
-        brief.run_brief(args.evidence, plain=args.plain, enforce=args.enforce)
+        if brief.run_brief(args.evidence, plain=args.plain, enforce=args.enforce):
+            raise SystemExit(1)
         return
 
     if args.cmd == "app-audit":
@@ -483,9 +498,18 @@ def _dispatch(args: argparse.Namespace) -> None:
         }, indent=2))
         return
 
+    if args.cmd == "correlate":
+        if not any((args.evidence, args.app_ledger, args.idp, args.edr)):
+            raise ValueError("supply at least one ledger or alert feed")
+        print(json.dumps(correlate.report(args), indent=2))
+        return
+
     if args.cmd == "dashboard":
         store = EvidenceStore(args.evidence)
-        html = render_dashboard(build_stats(store, None, enforce=args.enforce))
+        stats = build_stats(store, None, enforce=args.enforce)
+        if args.app_ledger or args.idp or args.edr:
+            stats["correlation"] = correlate.report(args)
+        html = render_dashboard(stats)
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(html, encoding="utf-8")
@@ -497,6 +521,13 @@ def _dispatch(args: argparse.Namespace) -> None:
         return
 
     if args.cmd == "sign-bundle":
+        if args.private_key:
+            if args.generate_key:
+                raise ValueError("--generate-key is for HMAC only")
+            signing.sign_ed25519(args.path, args.private_key, sig_path=args.sig,
+                                 timestamp=args.timestamp or None)
+            print(json.dumps({"signed": True, "algorithm": "Ed25519"}))
+            return
         if args.generate_key and not Path(args.key).exists():
             signing.generate_key(args.key)
         sidecar = signing.sign_file(
@@ -508,7 +539,10 @@ def _dispatch(args: argparse.Namespace) -> None:
         return
 
     if args.cmd == "verify-bundle":
-        valid = verify_bundle(args.path, args.key, sig_path=args.sig or None)
+        if args.public_key:
+            valid = signing.verify_ed25519(args.path, args.public_key, sig_path=args.sig)
+        else:
+            valid = verify_bundle(args.path, args.key, sig_path=args.sig or None)
         print(json.dumps({"valid": valid, "path": args.path}, indent=2))
         if not valid:
             raise SystemExit(1)
@@ -531,8 +565,15 @@ def _dispatch(args: argparse.Namespace) -> None:
         return
 
     if args.cmd == "verify-evidence":
+        if args.sig and not args.public_key:
+            raise ValueError("--sig requires --public-key")
+        if args.public_key and not signing.verify_ed25519(args.evidence, args.public_key, sig_path=args.sig):
+            print(json.dumps({"signature_valid": False}))
+            raise SystemExit(1)
         store = EvidenceStore(args.evidence)
         chain = store.verify_chain()
+        if args.public_key:
+            chain["signature_valid"] = True
         print(json.dumps(chain, indent=2))
         if not chain["intact"]:
             raise SystemExit(1)

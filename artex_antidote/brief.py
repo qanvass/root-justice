@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, TextIO
 
 from .appaudit import looks_secret
-from .evidence import EvidenceStore
+from .evidence import EvidenceStore, GENESIS_HASH, _is_continuation
 
 
 def _is_flagged(record: Dict[str, Any]) -> bool:
@@ -45,22 +45,32 @@ def _format_event(index: int, total: int, record: Dict[str, Any]) -> str:
 
 def render_plain_brief(evidence_path: str, *, enforce: bool = False) -> str:
     """Build a strictly read-only, ANSI-free plain-English briefing from an evidence ledger."""
+    summary, flagged, _ = _brief(evidence_path, enforce)
+    events = [_format_event(i, len(flagged), row) for i, row in enumerate(flagged)]
+    return "\n".join([summary, *events])
+
+
+def _brief(evidence_path: str, enforce: bool):
     path = Path(evidence_path)
     lines: List[str] = ["Root Justice Incident Briefing (Read-Only)"]
 
     lines.append("Defense Squad: Live status unknown. This briefing reads saved evidence only.")
     if not path.is_file():
         lines.append("Ledger status: No evidence ledger found. Check the evidence path.")
-        return "\n".join(lines)
+        return "\n".join(lines), [], 0
 
-    store = EvidenceStore(str(path))
-    if not store.verify_chain()["intact"]:
+    entries = EvidenceStore._read_file(path)
+    if not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError("Invalid evidence record")
+    if not EvidenceStore._verify_entries(entries, GENESIS_HASH, enforce_link=False)["ok"]:
         lines.append("Integrity check failed. Preserve the ledger and review the original records.")
-        return "\n".join(lines)
-    records = store.records()
+        return "\n".join(lines), [], 1
+    records = [entry["record"] for entry in entries if not _is_continuation(entry)]
+    if not all(isinstance(row, dict) for row in records):
+        raise ValueError("Invalid evidence record")
     if not records:
         lines.append("Ledger is empty (0 records). Check that the shield is recording events.")
-        return "\n".join(lines)
+        return "\n".join(lines), [], 0
 
     flagged = [r for r in records if _is_flagged(r)]
     mode = "Enforce" if enforce else "Log-Only"
@@ -69,9 +79,7 @@ def render_plain_brief(evidence_path: str, *, enforce: bool = False) -> str:
         lines.append("ALL CLEAR for this ledger. All recorded activity was benign.")
     else:
         lines.append("Review flagged events before taking action.")
-        for idx, rec in enumerate(flagged):
-            lines.append("  " + _format_event(idx, len(flagged), rec))
-    return "\n".join(lines)
+    return "\n".join(lines), flagged, 0
 
 
 def run_brief(
@@ -86,22 +94,13 @@ def run_brief(
     out = out_stream if out_stream is not None else sys.stdout
     inp = in_stream if in_stream is not None else sys.stdin
 
-    summary = render_plain_brief(evidence_path, enforce=enforce)
+    summary, flagged, status = _brief(evidence_path, enforce)
     print(summary, file=out)
-
     if plain:
-        return 0
-
-    path = Path(evidence_path)
-    if not path.exists():
-        return 0
-
-    store = EvidenceStore(str(path))
-    if not store.verify_chain()["intact"]:
-        return 1
-    flagged = [r for r in store.records() if _is_flagged(r)]
-    if not flagged:
-        return 0
+        for i, row in enumerate(flagged):
+            print(_format_event(i, len(flagged), row), file=out)
+    if plain or not flagged:
+        return status
 
     idx = 0
     print(
@@ -137,7 +136,7 @@ def run_brief(
         elif cmd in {"e", "export"}:
             print(
                 "Human-reviewed export (read-only preview - nothing written): "
-                f"root-justice export-report --evidence {_plain(path)} --reviewed-by \"<Your Name>\" --export-dir ./reviewed-bundle",
+                "root-justice export-report --evidence \"<ledger path>\" --reviewed-by \"<Your Name>\" --export-dir ./reviewed-bundle",
                 file=out,
             )
         else:

@@ -32,6 +32,7 @@ dependencies = []
 [project.optional-dependencies]
 # Optional: official STIX validation and live Coraza/CrowdSec bouncers.
 stix = ["stix2-validator>=3.0"]
+ed25519 = ["cryptography>=43"]
 
 [project.scripts]
 root-justice = "artex_antidote.cli:main"

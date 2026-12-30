@@ -97,10 +97,13 @@ def pull_entries(
         if not isinstance(entries, list):
             raise PullError("audit endpoint answer has no 'entries' list")
         out.extend(entries)
-        seqs = [e.get("record", {}).get("seq") for e in entries if isinstance(e, dict)]
-        seqs = [s for s in seqs if isinstance(s, int)]
-        if not body.get("has_more") or not seqs:
+        seqs = [e["record"].get("seq") for e in entries
+                if isinstance(e, dict) and isinstance(e.get("record"), dict)]
+        seqs = [s for s in seqs if type(s) is int]
+        if not body.get("has_more"):
             break
+        if not seqs:
+            raise PullError("audit endpoint promised more entries but supplied no sequence")
         nxt = max(seqs)
         if nxt <= cursor:
             raise PullError("audit endpoint did not advance (has_more with no newer entries)")
