@@ -1,7 +1,7 @@
 """Signed + timestamped evidence (Spec #9).
 
-Detached integrity signing for Artex Antidote evidence artifacts using only
-the Python standard library. Given any file on disk -- an evidence ledger
+Detached integrity signing with stdlib HMAC or optional Ed25519.
+Given any file on disk -- an evidence ledger
 (``EvidenceStore`` JSONL), a generated report, a REA bundle -- this module
 produces a small, self-describing ``*.sig.json`` sidecar that binds together:
 
@@ -25,9 +25,10 @@ the key can both sign and verify, so an HMAC signature cannot prove to a *third
 party* (a court, the FBI) that a specific party -- and no one else -- produced
 it.
 
-TODO (upgrade path, out of scope for the stdlib MVP):
-  * Asymmetric detached signatures (Ed25519 / RSA-PSS) so verifiers need only a
-    public key and signatures are non-repudiable. ``cryptography`` or PyNaCl.
+The optional Ed25519 path signs the canonical header with cryptography.
+Verification requires a separately trusted public key.
+
+TODO:
   * RFC-3161 trusted timestamping: send the file digest to a TSA and store the
     returned signed timestamp token alongside the signature, so the "when" is
     attested by an independent authority rather than asserted by the signer.
@@ -289,7 +290,64 @@ def verify_file(path: str, sig_path: str, key_path: str) -> bool:
     return hmac.compare_digest(expected_sig, str(stored_sig))
 
 
+def _ed_backend():
+    try:
+        from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+    except ImportError:
+        raise ValueError("Ed25519 requires the optional root-justice[ed25519] extra") from None
+    return serialization, ed25519, InvalidSignature, UnsupportedAlgorithm
+
+
+def sign_ed25519(path: str, private_key: str, *, sig_path=None, timestamp=None) -> Dict[str, Any]:
+    """Seal a canonical header with an operator-provided Ed25519 PEM private key."""
+    serialization, ed, _, unsupported = _ed_backend()
+    src, pem = Path(path), Path(private_key)
+    out = Path(sig_path or path + SIG_SUFFIX)
+    if src.samefile(pem) or (out.exists() and (out.samefile(src) or out.samefile(pem))):
+        raise ValueError("Evidence, key and signature must be separate files")
+    try:
+        key = serialization.load_pem_private_key(pem.read_bytes(), password=None)
+    except (TypeError, ValueError, unsupported):
+        raise ValueError("Expected an unencrypted Ed25519 private PEM") from None
+    if not isinstance(key, ed.Ed25519PrivateKey):
+        raise ValueError("Expected an Ed25519 private key")
+    header = _signed_header(filename=src.name, file_sha256=_file_sha256(src),
+                            timestamp=timestamp or datetime.now(timezone.utc).isoformat(),
+                            algorithm="Ed25519", version=1, tsa=None)
+    sidecar = dict(header, signature=key.sign(_canonical(header)).hex())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+    return sidecar
+
+
+def verify_ed25519(path: str, public_key: str, *, sig_path=None) -> bool:
+    """The verifier supplies a trusted public PEM independently of the sidecar."""
+    serialization, ed, invalid, unsupported = _ed_backend()
+    try:
+        key = serialization.load_pem_public_key(Path(public_key).read_bytes())
+        if not isinstance(key, ed.Ed25519PublicKey):
+            return False
+        header = json.loads(Path(sig_path or path + SIG_SUFFIX).read_text(encoding="utf-8"))
+        if not isinstance(header, dict):
+            return False
+        signature = bytes.fromhex(header.pop("signature"))
+        if not isinstance(header.get("timestamp"), str):
+            return False
+        expected = _signed_header(filename=Path(path).name, file_sha256=_file_sha256(Path(path)),
+                                  timestamp=header["timestamp"], algorithm="Ed25519", version=1, tsa=None)
+        if _canonical(expected) != _canonical(header):
+            return False
+        key.verify(signature, _canonical(header))
+        return True
+    except (OSError, ValueError, TypeError, KeyError, invalid, unsupported):
+        return False
+
+
 __all__ = [
+    "sign_ed25519",
+    "verify_ed25519",
     "generate_key",
     "load_key",
     "sign_file",

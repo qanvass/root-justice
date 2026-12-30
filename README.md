@@ -99,8 +99,8 @@ request → edge shield (detect) → on detection: contain source + record attri
 - **Evidence seal (HMAC).** The optional `--sign-key` seal is an HMAC. It proves
   **integrity-at-rest to whoever holds the key** — anyone with the key can both
   produce and verify it, so it does **not** provide third-party non-repudiation.
-  Court-grade, independently verifiable signing (asymmetric Ed25519/RSA plus an
-  RFC-3161 trusted timestamp) is a **TODO**, not shipped.
+  Optional Ed25519 signatures support independent verification with a trusted
+  public key. The timestamp is supplied by the signer.
 - **Fail-open**: any internal error allows traffic — the shield never takes down
   the app it protects.
 
@@ -231,11 +231,57 @@ root-justice app-audit scan   --ledger audit.jsonl --config detectors.json --fai
 root-justice app-audit export --ledger audit.jsonl --out incident/ --prepared-by "Your Name" --sign-key key.bin
 ```
 
-`mirror` runs off-site as a witness. If someone later edits, deletes or
-rewrites history on the app host, it reports `edited`, `gap`, `fork` or
-`rewrite`. The app writes its chain to the spec in
+`mirror --url` re-reads the last witnessed row on each poll. An idle source
+returns that row. A missing row triggers a critical `tamper_missing_anchor`
+alert and exit 1. An incremental file import can omit prior rows. The check
+cannot detect omitted older rows when the endpoint still serves the expected
+anchor, or changes made before the first poll. Keep independent backups.
+The app writes its chain to the spec in
 [`docs/APP_AUDIT_CHAIN_SPEC.md`](docs/APP_AUDIT_CHAIN_SPEC.md), which includes
 a TypeScript reference and test vectors.
+
+## Read-only incident review
+
+Run `root-justice brief --plain` for screen readers or omit `--plain` to
+use n (next), p (previous), s (summary), e (preview export) and q (quit).
+The briefing describes saved events. It cannot confirm live service health.
+
+```bash
+root-justice correlate --evidence edge.jsonl --app-ledger audit.jsonl \
+    --idp identity.json --edr endpoint.jsonl --window-seconds 300 --stale-seconds 86400
+```
+
+The static `dashboard` command accepts the same options. External feeds are
+local JSON arrays or JSONL objects with `ts` or `timestamp_utc` (ISO-8601
+with offset), and an IP, user ID or email hash. Example normalized alert:
+
+```json
+{"ts":"2026-12-17T16:01:30Z","ip":"203.0.113.42","actor":{"user_id":"demo"},"severity":"high"}
+```
+
+Related alerts, sign-ins and privilege grants are grouped within the window
+from the first event. Each position is one-based within the source records.
+Missing, empty and stale alert feeds appear under `missing_sources`. Historical
+events still appear. Shared IPs can cause false associations. Review the
+source records manually. No account or device actions run.
+
+## Optional Ed25519 signatures
+
+Install `python -m pip install 'root-justice[ed25519]'` or use `'.[ed25519]'`
+from this checkout. Use an existing protected, unencrypted Ed25519 private
+PEM on the signing machine. Distribute only the public PEM through a trusted
+channel independent of the evidence.
+
+```bash
+root-justice sign-bundle edge.jsonl --private-key /secure/signing.pem
+root-justice verify-bundle edge.jsonl --public-key trusted.pem
+root-justice verify-evidence --evidence edge.jsonl --public-key trusted.pem
+```
+
+Keep the original filename. The detached `.sig.json` binds the filename,
+SHA-256 digest, timestamp, version and algorithm. Verification returns exit
+1 on mismatch. Sign a stable snapshot because appends change the digest.
+Existing HMAC options still work without the extra.
 
 ## PII & retention
 

@@ -708,6 +708,16 @@ def render_dashboard(stats: Dict[str, Any]) -> str:
     mode_class = "mode-enforce" if enforce else "mode-logonly"
 
     chain = stats.get("chain_integrity") or {}
+    correlation = stats.get("correlation") or {}
+    missing = ", ".join(correlation.get("missing_sources", ["idp", "edr"]))
+    coverage_note = "Missing or stale feeds: " + missing if missing else "Recent IdP and EDR alerts present"
+    incident_rows = []
+    for incident in correlation.get("incidents", []):
+        steps = " → ".join(f"{step['ts']} {step['source']} #{step['position']} {step['event']}"
+                           for step in incident["events"])
+        incident_rows.append(f"<li>{_e(incident['severity'])}: {_e(steps)}</li>")
+    timeline_html = ("<h2>Incidents for human review</h2><ol>" + "".join(incident_rows)
+                     + "</ol>") if incident_rows else ""
     intact = bool(chain.get("intact", True))
     verified = int(chain.get("verified_records", 0) or 0)
     broken_at = chain.get("broken_at_index")
@@ -872,6 +882,11 @@ def render_dashboard(stats: Dict[str, Any]) -> str:
         intact=intact,
         reason_items=reason_items,
     )
+    if incident_rows and intact:
+        verdict_cls = "verdict-danger"
+        verdict_head = "Review correlated incidents"
+        verdict_sub = f"{len(incident_rows)} incident timelines need review."
+        verdict_next = "Check the linked source records before taking action."
     if plain_bullets:
         threat_cards = []
         for t_title, t_count, t_desc in plain_bullets:
@@ -1219,6 +1234,8 @@ def render_dashboard(stats: Dict[str, Any]) -> str:
   </header>
 
   <main id="main-content">
+  <p>{_e(coverage_note)}</p>
+  {timeline_html}
   <div class="verdict {verdict_cls}" role="status" aria-live="polite" aria-atomic="true">
     <div class="confetti" aria-hidden="true"><span class="cd c1"></span><span class="cd c2"></span><span class="cd c3"></span><span class="cd c4"></span><span class="cd c5"></span><span class="cd c6"></span></div>
     <div class="hero-top">

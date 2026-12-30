@@ -139,12 +139,14 @@ def _run(args: argparse.Namespace) -> None:
         else:
             last_seq, _ = ledger.anchor()
             try:
-                incoming = pull_entries(args.url, token_env=args.token_env, after_seq=last_seq)
+                # Re-fetch the last witnessed row. An idle feed must still return it.
+                incoming = pull_entries(args.url, token_env=args.token_env, after_seq=max(0, last_seq - 1))
             except PullError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 raise SystemExit(2)
             source = "app"
-        res = ledger.mirror(incoming, allow_start_mid_chain=args.start_mid_chain)
+        res = ledger.mirror(incoming, allow_start_mid_chain=args.start_mid_chain,
+                            require_anchor=not args.from_file)
         alerts = mirror_alerts(res, source)
         brk = chain_alert(ledger.verify(), ledger.path.name)
         if brk is not None:

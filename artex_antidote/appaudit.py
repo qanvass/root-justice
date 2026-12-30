@@ -372,7 +372,8 @@ class AppAuditLedger:
 
     # ---------------------------------------------------------------- mirror
     def mirror(
-        self, incoming: Iterable[Dict[str, Any]], *, allow_start_mid_chain: bool = False
+        self, incoming: Iterable[Dict[str, Any]], *, allow_start_mid_chain: bool = False,
+        require_anchor: bool = False,
     ) -> Dict[str, Any]:
         """Witness entries chained by the application and append the new ones.
 
@@ -382,6 +383,9 @@ class AppAuditLedger:
         exactly (else ``rewrite``); the next entry must link to the last
         witnessed hash (else ``fork``) and have the next ``seq`` (else
         ``gap``); every entry's hash must recompute (else ``edited``).
+
+        With require_anchor the batch must include the last witnessed record.
+        File imports can be incremental and do not require this overlap.
 
         Mirroring stops at the first chain problem and appends nothing past
         it, so the ledger never holds an unverified entry. A ``secret_in_record``
@@ -413,6 +417,10 @@ class AppAuditLedger:
                 if not e.get("continuation")
             }
             last_seq, last_hash = self.anchor()
+            if require_anchor and last_seq and not any(item["record"]["seq"] == last_seq for item in items):
+                problems.append({"type": "missing_anchor", "seq": last_seq,
+                                 "detail": "feed omitted the last witnessed entry; check for rollback or deletion"})
+                return self._mirror_result(0, 0, problems, last_seq, last_hash)
             floor = self._witness_floor()
             before_witness = 0
             to_write: List[Dict[str, Any]] = []
