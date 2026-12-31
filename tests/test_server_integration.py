@@ -188,6 +188,49 @@ class TestAlerter(unittest.TestCase):
 
 
 class TestProxyForwarding(unittest.TestCase):
+    def test_every_upstream_cookie_reaches_the_client(self) -> None:
+        cookies = ["session=abc; HttpOnly", "csrftoken=xyz; Path=/"]
+
+        class _FakeResp:
+            status = 200
+
+            def read(self, *_a):
+                return b"ok"
+
+            def getheaders(self):
+                return [("Set-Cookie", c) for c in cookies]
+
+        class _FakeConn:
+            def request(self, *_a, **_k):
+                pass
+
+            def getresponse(self):
+                return _FakeResp()
+
+            def close(self):
+                pass
+
+        orig = proxy_mod._open_conn
+        proxy_mod._open_conn = lambda host, port, use_https, timeout: _FakeConn()
+        self.addCleanup(setattr, proxy_mod, "_open_conn", orig)
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = _engine(tmp, upstream="http://127.0.0.1:9000")
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(engine))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                for method in ("GET", "POST"):
+                    conn = HTTPConnection(*server.server_address, timeout=5)
+                    conn.request(method, "/dashboard-app")
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    self.assertEqual(resp.headers.get_all("Set-Cookie"), cookies, method)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
     def test_forward_clean_relays_to_upstream(self) -> None:
         captured = {}
 
