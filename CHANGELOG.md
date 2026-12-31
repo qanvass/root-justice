@@ -6,6 +6,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The reverse proxy relays every upstream `Set-Cookie` header. Only the last one
+  reached the client before, which broke apps that set a session and a CSRF
+  cookie in the same response.
+
 ### Added
 
 - **Request canonicalization**: the shield URL-decodes path, body, Cookie,
