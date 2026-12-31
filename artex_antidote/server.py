@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ._netutil import valid_ip
 from . import tarpit as tarpit_mod
@@ -473,10 +473,20 @@ def make_handler(
         _tarpit_sem = tarpit_sem
 
         # -- small response writers --------------------------------------------
-        def _write(self, status: int, headers: Dict[str, str], body: bytes) -> None:
+        def _write(
+            self,
+            status: int,
+            headers: Dict[str, str],
+            body: bytes,
+            set_cookies: Sequence[str] = (),
+        ) -> None:
             self.send_response(status)
             for key, value in headers.items():
+                if set_cookies and key.lower() == "set-cookie":
+                    continue  # sent one by one below
                 self.send_header(key, value)
+            for cookie in set_cookies:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Length", str(len(body)))
             if self.close_connection:
                 self.send_header("Connection", "close")
@@ -605,7 +615,7 @@ def make_handler(
                     safe_headers = {
                         k: v for k, v in up_headers.items() if k.lower() != "content-length"
                     }
-                    self._write(status, safe_headers, up_body)
+                    self._write(status, safe_headers, up_body, result.set_cookies)
                     return
                 self._write_json(200, {"status": "ok"})
                 return
@@ -652,7 +662,7 @@ def make_handler(
                 status, up_headers, up_body = result
                 # Drop any upstream Content-Length; we set our own from the body.
                 safe_headers = {k: v for k, v in up_headers.items() if k.lower() != "content-length"}
-                self._write(status, safe_headers, up_body)
+                self._write(status, safe_headers, up_body, result.set_cookies)
                 return
 
             # Default local sink.

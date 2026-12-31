@@ -76,11 +76,17 @@ DEFAULT_TIMEOUT = 10.0
 
 @dataclass
 class ProxyResult:
-    """Structured form of a forwarded response (also unpacks as a 3-tuple)."""
+    """Structured form of a forwarded response (also unpacks as a 3-tuple).
+
+    ``headers`` holds one value per name, but an upstream may send several
+    ``Set-Cookie`` headers and they cannot be comma-joined, so every one of them
+    is also kept, in order, in ``set_cookies``.
+    """
 
     status: int
     headers: Dict[str, str] = field(default_factory=dict)
     body: bytes = b""
+    set_cookies: List[str] = field(default_factory=list)
 
     def as_tuple(self) -> Tuple[int, Dict[str, str], bytes]:
         return self.status, self.headers, self.body
@@ -252,8 +258,13 @@ class UpstreamProxy:
                     headers={"Content-Type": "text/plain; charset=utf-8"},
                     body=b"502 Bad Gateway: upstream response exceeded size limit",
                 )
-            resp_headers = self._filter_response_headers(resp.getheaders())
-            return ProxyResult(status=resp.status, headers=resp_headers, body=raw)
+            pairs = resp.getheaders()
+            return ProxyResult(
+                status=resp.status,
+                headers=self._filter_response_headers(pairs),
+                body=raw,
+                set_cookies=[v for k, v in pairs if k.lower() == "set-cookie"],
+            )
         except Exception as exc:  # noqa: BLE001 - fail closed to a 502, never crash
             detail = type(exc).__name__
             return ProxyResult(
